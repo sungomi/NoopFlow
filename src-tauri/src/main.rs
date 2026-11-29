@@ -103,13 +103,21 @@ fn restart_app(app: AppHandle) {
     app.restart();
 }
 
-#[tauri::command]
-fn get_autostart(app: AppHandle) -> bool {
-    app.autolaunch().is_enabled().unwrap_or(false)
+fn autostart_disabled_marker(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_config_dir().ok().map(|d| d.join("autostart.disabled"))
 }
 
-#[tauri::command]
-fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
+fn apply_autostart(app: &AppHandle, enabled: bool) -> Result<bool, String> {
+    if let Some(marker) = autostart_disabled_marker(app) {
+        if enabled {
+            let _ = std::fs::remove_file(&marker);
+        } else {
+            if let Some(p) = marker.parent() {
+                let _ = std::fs::create_dir_all(p);
+            }
+            let _ = std::fs::write(&marker, b"1");
+        }
+    }
     let al = app.autolaunch();
     let res = if enabled { al.enable() } else { al.disable() };
     res.map_err(|e| e.to_string())?;
@@ -118,6 +126,16 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
         let _ = item.autostart.set_checked(on);
     }
     Ok(on)
+}
+
+#[tauri::command]
+fn get_autostart(app: AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    apply_autostart(&app, enabled)
 }
 
 static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
@@ -193,19 +211,15 @@ fn main() {
         .setup(move |app| {
             let dir = app.path().app_config_dir()?;
 
-            // Start at login by default (Mac and Windows); the user can turn it off in Settings or the tray.
-            // If already enabled, refresh the entry so path changes and `--minimized` always stay up to date.
-            let marker = dir.join("autostart.init");
+            // Start at login in the background (--minimized) by default unless the user
+            // explicitly turned it off (autostart.disabled). Always refresh on startup so
+            // executable path changes and --minimized stay registered after updates.
+            let disabled_marker = dir.join("autostart.disabled");
             let al = app.autolaunch();
-            if !marker.exists() {
-                if al.enable().is_ok() && al.is_enabled().unwrap_or(false) {
-                    let _ = std::fs::create_dir_all(&dir);
-                    let _ = std::fs::write(&marker, b"1");
-                } else {
-                    log::warn!("could not enable start at login; will retry next launch");
+            if !disabled_marker.exists() {
+                if let Err(e) = al.enable() {
+                    log::warn!("could not enable start at login: {e}");
                 }
-            } else if al.is_enabled().unwrap_or(false) {
-                let _ = al.enable();
             }
 
             let status = MenuItem::with_id(app, "status", "연결된 기기 없음", false, None::<&str>)?;
@@ -261,13 +275,8 @@ fn main() {
                 }
                 "lock" => app.state::<CoreHandle>().send(Cmd::ToggleLocked),
                 "autostart" => {
-                    let al = app.autolaunch();
-                    let on = al.is_enabled().unwrap_or(false);
-                    let _ = if on { al.disable() } else { al.enable() };
-                    let now = al.is_enabled().unwrap_or(!on);
-                    if let Some(items) = app.try_state::<TrayItems>() {
-                        let _ = items.autostart.set_checked(now);
-                    }
+                    let on = app.autolaunch().is_enabled().unwrap_or(false);
+                    let now = apply_autostart(app, !on).unwrap_or(!on);
                     let _ = app.emit("autostart", now);
                 }
                 "quit" => exit_now(app),
