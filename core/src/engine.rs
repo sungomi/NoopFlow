@@ -790,24 +790,24 @@ impl Engine {
             }
             None => return, // not trusted (should not happen)
         }
-        let stale = dedupe_trusted_cfg(
-            &mut self.cfg,
-            |other| self.peers.contains_key(other) || self.seen.contains_key(other),
-            &id,
-            &hello.name,
-            hello.os,
-            &ip_str,
-            paired,
-        );
-        if !stale.is_empty() {
-            for s in &stale {
-                self.dialing.remove(s);
-                self.peer_clips.remove(s);
-            }
-            dirty = true;
-            layout_changed = true;
-        }
         if paired {
+            let stale = dedupe_trusted_cfg(
+                &mut self.cfg,
+                |other| self.peers.contains_key(other) || self.seen.contains_key(other),
+                &id,
+                &hello.name,
+                hello.os,
+                &ip_str,
+                true,
+            );
+            if !stale.is_empty() {
+                for s in &stale {
+                    self.dialing.remove(s);
+                    self.peer_clips.remove(s);
+                }
+                dirty = true;
+                layout_changed = true;
+            }
             if self.ensure_in_layout(&id) {
                 dirty = true;
                 layout_changed = true;
